@@ -17,7 +17,7 @@ const weekSelect=$('schedule-week'),weekdaySelect=$('schedule-weekday');
 let selectedWeekday=null;
 weekdaySelect.replaceChildren(...WEEKDAYS.map((day,index)=>new Option(day,String(index))));
 
-function weeklyView(schedule,today){
+function weeklyView(schedule,today,now=new Date()){
  const weekdays=lessonsForWeek(schedule.rows,schedule.week);
  const todayIndex=(new Date(today+'T12:00:00Z').getUTCDay()+6)%7;
  const weekday=selectedWeekday??(weekdays.find(lesson=>lesson.weekday>=todayIndex)??weekdays[0])?.weekday??todayIndex;
@@ -26,10 +26,11 @@ function weeklyView(schedule,today){
  $('today-date').textContent=WEEKDAYS[weekday];
  $('schedule-title').textContent=schedule.group?'Группа '+schedule.group:'Моё расписание';
  const classes=weekdays.filter(lesson=>lesson.weekday===weekday);
- $('next-status').textContent=classes.length
-  ?''
-  :'На этот день занятий в выбранной неделе нет.';
- return {classes,next:null};
+ const next=weekday===todayIndex?nextClass(classes,now):null;
+ $('next-status').textContent=!classes.length
+  ?'На этот день занятий в выбранной неделе нет.'
+  :weekday===todayIndex&&!next?'На сегодня больше нет занятий.':'';
+ return {classes,next};
 }
 
 function datedView(schedule,today,now){
@@ -104,7 +105,7 @@ function renderSchedule(){
   $('schedule-week-control').hidden=!weekly;
   $('schedule-weekday-control').hidden=!weekly;
   $('schedule-week-note').hidden=!weekly;
-  const {classes,next}=weekly?weeklyView(localSchedule,today):datedView(localSchedule,today,now);
+  const {classes,next}=weekly?weeklyView(localSchedule,today,now):datedView(localSchedule,today,now);
   $('class-list').innerHTML=classes.map(item=>lessonRow(item,next,imported)).join('')||
    `<p class="agenda-empty">${weekly?'Выберите другой день или неделю.':'Выберите другую дату или загрузите файл с занятиями.'}</p>`;
 }

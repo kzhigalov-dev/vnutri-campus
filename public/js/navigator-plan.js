@@ -1,6 +1,7 @@
 import {toWorld} from './geometry.js';
 import {floorDisplay} from './maquette-layout.js?v=20261112-floor-fit';
 import {floorRoomLayout,isFloorFurnitureSurface} from './floor-room-layout.js?v=20261124-atlas-polish';
+import {pilotRoomBySpace} from './pilot-spaces.js?v=20261113-navigation';
 import {pointInPolygon} from './walk-navigation.js';
 
 const panDirections={
@@ -88,8 +89,11 @@ export function createNavigatorPlan({container,campus,onSelect}){
   for(const polygonPoints of outlines)polygon(polygonPoints,'#faf8f0','#a7a99e');
   for(const room of rooms){
    const active=room.id===selected;
-   const fill=active?'#b9d7c3':visible.has(room.id)?'#b8b9b1':'#eeebe0';
-   polygon(room.polygon,fill,active?'#265c47':'#9da598');
+   const isPilot=Boolean(pilotRoomBySpace(room.id));
+   const isDir=Boolean(room.directoryRoom);
+   const baseFill=isPilot?'#b5c9be':isDir?'#c8c4b4':'#c7c5bc';
+   const fill=active?'#b8d7c5':visible.has(room.id)?baseFill:'#eeebe0';
+   polygon(room.polygon,fill,active?'#1d4d3b':'#9da598');
    if(active){ctx.lineWidth=2;ctx.stroke();}
    if(visible.has(room.id))for(const part of roomFurniture(room,place)){
     if(part.size*scale<.6)continue;
@@ -114,9 +118,23 @@ export function createNavigatorPlan({container,campus,onSelect}){
   }
   if(!route)return;
   for(const segment of route.segments.filter(segment=>segment.floor===number)){
+   const pts=segment.points.map(place);
    ctx.lineJoin='round';ctx.lineCap='round';
-   path(segment.points.map(place));ctx.strokeStyle='#fff';ctx.lineWidth=7;ctx.stroke();
-   ctx.strokeStyle='#0064cf';ctx.lineWidth=4;ctx.stroke();
+   path(pts);ctx.strokeStyle='#fff';ctx.lineWidth=7;ctx.stroke();
+   ctx.strokeStyle='#0c5cc4';ctx.lineWidth=4;ctx.stroke();
+   for(let i=1;i<pts.length;i++){
+    const a=pixel(pts[i-1]),b=pixel(pts[i]);
+    const dx=b[0]-a[0],dy=b[1]-a[1],len=Math.hypot(dx,dy);
+    if(len<42)continue;
+    const mx=(a[0]+b[0])/2,my=(a[1]+b[1])/2,ux=dx/len,uy=dy/len,size=5.5;
+    ctx.beginPath();
+    ctx.moveTo(mx+ux*size,my+uy*size);
+    ctx.lineTo(mx-ux*size*.65-uy*size*.75,my-uy*size*.65+ux*size*.75);
+    ctx.lineTo(mx-ux*size*.65+uy*size*.75,my-uy*size*.65-ux*size*.75);
+    ctx.closePath();
+    ctx.fillStyle='#fff';
+    ctx.fill();
+   }
   }
   function marker(point,color,label){
    const [x,y]=pixel(place(point));
@@ -130,8 +148,8 @@ export function createNavigatorPlan({container,campus,onSelect}){
    if(connection.fromFloor===number)marker(connection.from,'#775b3e',label);
    if(connection.toFloor===number)marker(connection.to,'#775b3e',label);
   }
-  if(route.from.floor===number)marker(route.from.point,'#3c514a','А');
-  if(route.to.floor===number)marker(route.to.point,'#0064cf','Б');
+  if(route.from.floor===number)marker(route.from.point,'#1d4d3b','А');
+  if(route.to.floor===number)marker(route.to.point,'#0c5cc4','Б');
  }
  let redrawFrame=null;
  function scheduleDraw(){

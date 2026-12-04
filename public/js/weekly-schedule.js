@@ -38,13 +38,27 @@ function cellLessons(value){
  return lessons;
 }
 
-export function parseWeeklyGrid(rows,merges,sheetName=''){
+export function defaultAcademicWeek(now=new Date()){
+ const parts=new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Moscow',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(now);
+ const year=Number(parts.find(p=>p.type==='year').value);
+ const month=Number(parts.find(p=>p.type==='month').value);
+ const day=Number(parts.find(p=>p.type==='day').value);
+ const todayUtc=Date.UTC(year,month-1,day);
+ const academicYear=month>=9?year:year-1;
+ const sept1=new Date(Date.UTC(academicYear,8,1));
+ const sept1Weekday=(sept1.getUTCDay()+6)%7;
+ const weekStart=Date.UTC(academicYear,8,1-sept1Weekday);
+ const weeksElapsed=Math.max(0,Math.floor((todayUtc-weekStart)/(7*86400000)));
+ return weeksElapsed%2===0?'numerator':'denominator';
+}
+
+export function parseWeeklyGrid(rows,merges,sheetName='',now=new Date()){
  const header=rows.findIndex(row=>row?.slice(0,3).map(value=>text(value).toLowerCase()).join('|')==='день|время|занятие');
  if(header<0)return null;
  const heading=text(rows.slice(0,header).find(row=>/^Расписание группы\s/iu.test(text(row?.[0])))?.[0]);
  const group=(heading.replace(/^Расписание группы\s+/iu,'')||text(sheetName)).slice(0,100);
  const week=readWeeklyRows(rows,merges,header);
- return {format:'weekly',group,week:'numerator',rows:week};
+ return {format:'weekly',group,week:defaultAcademicWeek(now),rows:week};
 }
 
 function readWeeklyRows(rows,merges,header){

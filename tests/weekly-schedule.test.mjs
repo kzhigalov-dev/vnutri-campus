@@ -43,3 +43,11 @@ test('Excel importer distinguishes another workbook from an empty timetable',()=
  assert.equal(parseWeeklyGrid([['Бюджет','Сумма']],[]),null);
  assert.throws(()=>parseWeeklyGrid([['День','Время','Занятие']],[]),/нет занятий/);
 });
+
+
+test('defaultAcademicWeek alternates numerator and denominator from September 1',async()=>{
+ const {defaultAcademicWeek}=await import('../public/js/weekly-schedule.js');
+ assert.equal(defaultAcademicWeek(new Date('2026-09-02T09:00:00+03:00')),'numerator');
+ assert.equal(defaultAcademicWeek(new Date('2026-09-09T09:00:00+03:00')),'denominator');
+ assert.equal(defaultAcademicWeek(new Date('2026-09-16T09:00:00+03:00')),'numerator');
+});

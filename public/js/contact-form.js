@@ -12,10 +12,44 @@ const escapeHTML = value => String(value ?? '').replace(/[&<>"']/g, c => ({
   "'": '&#39;'
 }[c]));
 
-async function sendEmailPayload(templateParams, statusEl, submitBtn, submitText, formEl) {
+let lastSubmitAt = 0;
+
+async function sendServerFeedback(templateParams, honeypotValue) {
+  try {
+    const response = await fetch('/api/v1/feedback', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        name: templateParams.name,
+        email: templateParams.email,
+        subject: templateParams.subject,
+        room: templateParams.room === 'Не указана' ? '' : templateParams.room,
+        message: templateParams.message,
+        website: honeypotValue,
+      }),
+      signal: AbortSignal.timeout(3500),
+    });
+    if (response.status === 201) return {ok: true};
+    if (response.status === 400) return {rejected: true};
+    return {fallback: true};
+  } catch {
+    return {fallback: true};
+  }
+}
+
+async function sendEmailPayload(templateParams, statusEl, submitBtn, submitText, formEl, honeypotValue = '') {
   const originalLabel = submitText?.textContent || 'Отправить сообщение';
   const config = getEmailJSConfig();
   const hasKeys = Boolean(config.publicKey && config.serviceId && config.templateId);
+
+  if (Date.now() - lastSubmitAt < 10000) {
+    if (statusEl) {
+      statusEl.hidden = false;
+      statusEl.className = 'contact-status is-info';
+      statusEl.textContent = 'Подождите несколько секунд перед повторной отправкой.';
+    }
+    return;
+  }
 
   if (submitBtn) submitBtn.setAttribute('aria-disabled', 'true');
   if (submitText) submitText.textContent = 'Отправляем…';
@@ -26,6 +60,23 @@ async function sendEmailPayload(templateParams, statusEl, submitBtn, submitText,
   }
 
   try {
+    const serverResult = await sendServerFeedback(templateParams, honeypotValue);
+    if (serverResult.ok) {
+      lastSubmitAt = Date.now();
+      if (statusEl) {
+        statusEl.hidden = false;
+        statusEl.className = 'contact-status is-success';
+        statusEl.innerHTML = '<strong>Сообщение сохранено на сервере.</strong>';
+      }
+      formEl.reset();
+      const roomInput = formEl.querySelector('[name="room"]');
+      if (roomInput) roomInput.value = '';
+      return;
+    }
+    if (serverResult.rejected) {
+      throw new Error('Проверьте корректность полей формы');
+    }
+
     if (hasKeys && typeof window.emailjs !== 'undefined') {
       window.emailjs.init({ publicKey: config.publicKey });
       await window.emailjs.send(
@@ -34,6 +85,7 @@ async function sendEmailPayload(templateParams, statusEl, submitBtn, submitText,
         templateParams,
         config.publicKey
       );
+      lastSubmitAt = Date.now();
       if (statusEl) {
         statusEl.hidden = false;
         statusEl.className = 'contact-status is-success';
@@ -68,6 +120,17 @@ async function sendEmailPayload(templateParams, statusEl, submitBtn, submitText,
 function bindForm(form) {
   if (!form || form.dataset.bound) return;
   form.dataset.bound = 'true';
+
+  if (!form.querySelector('[name="website"]')) {
+    const hp = document.createElement('input');
+    hp.type = 'text';
+    hp.name = 'website';
+    hp.className = 'contact-hp';
+    hp.tabIndex = -1;
+    hp.autocomplete = 'off';
+    hp.setAttribute('aria-hidden', 'true');
+    form.append(hp);
+  }
 
   const statusEl = form.querySelector('.contact-status') || form.parentElement?.querySelector('.contact-status');
   const submitBtn = form.querySelector('button[type="submit"]');
@@ -148,7 +211,8 @@ function bindForm(form) {
       message: fields.message?.value,
     });
 
-    await sendEmailPayload(templateParams, statusEl, submitBtn, submitText, form);
+    const honeypotValue = form.elements.namedItem('website')?.value || '';
+    await sendEmailPayload(templateParams, statusEl, submitBtn, submitText, form, honeypotValue);
   });
 }
 

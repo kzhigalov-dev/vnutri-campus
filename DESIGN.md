@@ -2,13 +2,14 @@
 name: внутри.
 description: Архитектурный макет и спокойные инструменты навигации по кампусу.
 colors:
-  signage-accent: "#285443"
-  plaster-paper: "#ffffff"
-  model-ground: "#eff0ec"
-  ink: "#202420"
-  muted: "#565f58"
-  route-blue: "#0064cf"
-  selected-room: "#b9d7c3"
+  signage-accent: "#1d4d3b"
+  plaster-paper: "#fcfbf8"
+  model-ground: "#ebe9e1"
+  ink: "#17201b"
+  muted: "#525e57"
+  route-blue: "#0c5cc4"
+  terracotta: "#bf5b2c"
+  selected-room: "#b8d7c5"
 typography:
   map-title:
     fontFamily: "Golos, Arial, sans-serif"

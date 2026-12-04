@@ -44,12 +44,22 @@ export function catalogSummary(room) {
   return `${seats}. Компьютеров: ${room.computerCount}${source ? ` (${source})` : ''}.`;
 }
 
+const etagCache = new Map();
+
 export async function fetchRoomCatalog(id) {
   const path = id ? `/api/v1/rooms/${encodeURIComponent(id)}` : '/api/v1/rooms';
-  const response = await fetch(path, {signal: AbortSignal.timeout(5000)});
+  const cached = id ? etagCache.get(id) : null;
+  const headers = cached?.etag ? {'If-None-Match': cached.etag} : undefined;
+  const response = await fetch(path, {headers, signal: AbortSignal.timeout(5000)});
+  if (response.status === 304 && cached) return cached.room;
   if (!response.ok || !response.headers.get('content-type')?.includes('application/json')) return null;
   const data = await response.json();
-  return id ? data : data.rooms;
+  if (id) {
+    const etag = response.headers.get('etag');
+    if (etag) etagCache.set(id, {etag, room: data});
+    return data;
+  }
+  return data.rooms;
 }
 
 export async function saveRoomCounts(room, after) {

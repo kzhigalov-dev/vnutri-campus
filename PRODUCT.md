@@ -16,7 +16,7 @@ Students, applicants, and visitors exploring СПбГУПТД (Вознесен�
 
 ## Product Purpose
 
-An interactive five-floor 3D/2D campus map of Вознесенский, 44–46 with room, service, and workspace search, cross-floor educational routes, local `.xlsx`/`.json` schedule import, temporary closure preview, EmailJS feedback, and an optional PostgreSQL-backed room inventory catalog with live 3D interior updates.
+An interactive five-floor 3D/2D campus map of Вознесенский, 44–46 with grounded hybrid NLU room/service/workspace search, A* cross-floor educational routes with distance/duration metrics, local QR SVG handoff and `?kiosk=1` terminal mode, PWA offline cache, local `.xlsx`/`.json` schedule import, PostgreSQL-backed map versions, feedback, and room inventory catalog with live 3D interior updates.
 
 ## Operating Context
 

@@ -1,0 +1,17 @@
+{
+  "name": "внутри. — Карта кампуса СПбГУПТД",
+  "short_name": "внутри.",
+  "description": "Интерактивная 3D/2D схема пяти этажей Вознесенского, 44–46, поиск на естественном языке и учебные маршруты.",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#f5f3ed",
+  "theme_color": "#1d4d3b",
+  "icons": [
+    {
+      "src": "./favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

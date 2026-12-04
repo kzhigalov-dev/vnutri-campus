@@ -67,3 +67,33 @@ export function routeFloorInstruction(route,index){
  const end=connection?(index===0&&route.from?.departureStairId?`По главной лестнице на ${connection.toFloor}-й этаж`:`К лестнице${connection.stairNumber?' №'+connection.stairNumber:''} · перейти на ${connection.toFloor}-й этаж`):'По проходам к выбранному помещению';
  return direction+end;
 }
+
+
+const WORLD_UNIT_TO_METERS=1.25;
+
+/** Compute approximate walking distance, duration, and vertical transitions for a route. */
+export function routeMetrics(route){
+ if(!route)return {distanceMeters:0,walkMinutes:0,floorChanges:0,stairCount:0,liftCount:0,timeLabel:'',distLabel:''};
+ let horizontalUnits=0;
+ for(const segment of route.segments??[]){
+  const pts=segment.points??[];
+  for(let i=1;i<pts.length;i++){
+   horizontalUnits+=Math.hypot(pts[i][0]-pts[i-1][0],pts[i][1]-pts[i-1][1]);
+  }
+ }
+ const connections=route.connections??[];
+ let stairCount=0,liftCount=0;
+ for(const c of connections){
+  if(c.kind==='lift')liftCount++;
+  else stairCount++;
+ }
+ const horizontalMeters=horizontalUnits*WORLD_UNIT_TO_METERS;
+ const verticalMeters=stairCount*12+liftCount*8;
+ const distanceMeters=Math.max(0,Math.round(horizontalMeters+verticalMeters));
+ const seconds=horizontalMeters/1.2+stairCount*18+liftCount*25;
+ const walkMinutes=distanceMeters<25&&connections.length===0?0:Math.max(1,Math.round(seconds/60));
+ const floorChanges=connections.length;
+ const timeLabel=walkMinutes===0?'< 1 мин':`~${walkMinutes} мин`;
+ const distLabel=distanceMeters<5?'рядом':`~${Math.max(5,Math.round(distanceMeters/5)*5)} м`;
+ return {distanceMeters,walkMinutes,floorChanges,stairCount,liftCount,timeLabel,distLabel};
+}

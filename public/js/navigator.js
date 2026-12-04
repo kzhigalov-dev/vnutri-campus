@@ -7,7 +7,9 @@ import {parseWorkSearch} from './work-search.js?v=20261113-navigation';
 import {createNavigatorPlan} from './navigator-plan.js?v=20261124-atlas-polish';
 import {accessSources,floorSource,secondFloorDetour,fourthFloorSign} from './campus-evidence.js';
 import {createRouteLink,createServiceLink,createSpaceLink,createStartLink,readNavigationLink,writeRoutePreferences} from './navigation-link.js?v=20261112-guide';
-import {routeFloorInstruction} from './route-preview.js?v=20261112-visit';
+import {routeFloorInstruction,routeMetrics} from './route-preview.js?v=20261112-visit';
+import {interpretCampusQuery} from './nlu-search.js';
+import {renderQrSvg} from './qr-svg.js';
 import {pilotRooms,pilotEquipment,pilotRoomById,pilotRoomBySpace,filterPilotRooms} from './pilot-spaces.js?v=20261113-navigation';
 import {escapeHTML as e} from './escape-html.js';
 import {initContactForm} from './contact-form.js?v=20261125-skills-polish';
@@ -16,7 +18,9 @@ import {createRoomEditor} from './room-editor.js';
 const $=id=>document.getElementById(id),app=$('nav-app');
 const icon=name=>`<svg class="nav-icon" aria-hidden="true"><use href="#nav-i-${name}"/></svg>`;
 const defaultOrigin='start-1';
-const routeParams=new URLSearchParams(location.search),previewRequested=routeParams.get('map')==='preview';
+const routeParams=new URLSearchParams(location.search),previewRequested=routeParams.get('map')==='preview',kioskMode=routeParams.get('kiosk')==='1';
+if(kioskMode){document.body.classList.add('is-kiosk');app.classList.add('is-kiosk');}
+let nluServerTimer=null,lastServerQuery='';
 let stepFree=routeParams.get('access')==='step-free';
 let mapRouting,routeFeedback='',pendingRoute=false;
 function routePreferences(){return {stepFree,mapPreview:previewRequested};}
@@ -265,48 +269,97 @@ function returnToRoom(){
 function renderServices(query,filters){
  const section=$('nav-service-results'),catalogMode=mode==='services';
  const shouldSearch=catalogMode||(mode==='all'&&Boolean(query)&&filters.category==='all');
- const matches=shouldSearch&&services?(query?searchServices(query,services):services):[];
- section.hidden=!catalogMode&&!matches.length;
- if(section.hidden){section.replaceChildren();return 0;}
+ if(!shouldSearch){section.hidden=true;section.replaceChildren();return 0;}
  if(!services){
+  section.hidden=false;
   section.innerHTML=`<p class="nav-empty${servicesFailed?'':' campus-loading'}" role="status">${servicesFailed?'Не удалось загрузить услуги. Обновите страницу.':'Загружаем услуги…'}</p>`;
   return 0;
  }
- section.innerHTML=matches.length?matches.map(service=>{
-  const placement=roomPlacements.find(room=>room.number===service.roomNumber&&room.confidence==='exact');
-  const space=campus?.entries.get(placement?.spaceId);
-  const destination=space?.point&&space.directoryRoom?.number===service.roomNumber?space:null;
-  const sourceLink=`<a href="${e(service.sourceUrl)}" target="_blank" rel="noopener">Источник СПбГУПТД ↗</a>`;
-  const actionLink=service.actionUrl&&service.actionLabel?`<a class="button nav-control" href="${e(service.actionUrl)}" target="_blank" rel="noopener">${e(service.actionLabel)} ↗</a>`:'';
-  const routeButton=destination?`<button type="button" class="button button-primary nav-control" data-service-destination="${e(destination.id)}">Учебный маршрут</button>`:'';
-  return `<article class="nav-service" data-service-id="${e(service.id)}">
-   <h3>${e(service.title)}</h3>
-   <p>${e(service.description)}</p>
-   ${service.address?`<p>${e(service.address)}${service.roomNumber?' · каб. '+e(service.roomNumber):''}</p>`:''}
-   ${service.hours?`<p>${e(service.hours)}</p>`:''}
-   ${service.note?`<p>${e(service.note)}</p>`:''}
-   ${service.accessNote?`<p>${e(service.accessNote)} <a href="${accessSources.university}" target="_blank" rel="noopener">Доступная среда СПбГУПТД ↗</a></p>`:''}
-   <div class="nav-service-actions">
-    ${routeButton}${actionLink}${sourceLink}
-    <button type="button" class="nav-text-btn" data-service-share aria-label="Скопировать ссылку на услугу: ${e(service.title)}">Скопировать ссылку</button>
-   </div>
-  </article>`;
- }).join(''):'<p class="nav-empty">По этому запросу услуг не найдено.</p>';
- return matches.length;
+ const matches=query?searchServices(query,services):services;
+ return renderServiceList(section,matches,catalogMode);
+}
+
+function renderNluBanner(nlu){
+ const banner=$('nav-nlu-banner');
+ if(!banner)return;
+ if(!nlu||mode==='contact'||(!nlu.correctedQuery&&nlu.intent!=='route'&&!nlu.clarification)){
+  banner.hidden=true;
+  banner.classList.remove('is-route');
+  banner.replaceChildren();
+  return;
+ }
+ const parts=[];
+ if(nlu.correctedQuery){
+  parts.push(`<p class="nav-nlu-note">Исправлена раскладка: <strong>«${e(nlu.correctedQuery)}»</strong></p>`);
+ }
+ if(nlu.intent==='route'&&nlu.routeIntent?.destinationSpaceId){
+  const dest=campus?.entries.get(nlu.routeIntent.destinationSpaceId);
+  const orig=nlu.routeIntent.originSpaceId?campus?.entries.get(nlu.routeIntent.originSpaceId):campus?.entries.get(origin);
+  if(dest){
+   const fromLabel=orig?.label||nlu.routeIntent.originLabel||'Старт';
+   const modeTag=nlu.routeIntent.stepFree?' · без лестниц':'';
+   parts.push(`<p class="nav-nlu-note">Построить маршрут: <strong>${e(fromLabel)} → ${e(dest.label)}</strong>${e(modeTag)}</p>`);
+   parts.push(`<button type="button" class="button nav-control nav-nlu-route-btn" data-nlu-route="${e(dest.id)}" data-nlu-origin="${e(orig?.id||'')}" data-nlu-stepfree="${nlu.routeIntent.stepFree?'1':'0'}">${icon('route')}Построить маршрут</button>`);
+  }
+ }
+ if(nlu.clarification?.options?.length){
+  const chips=nlu.clarification.options.map(opt=>`<button type="button" class="nav-nlu-chip" data-nlu-clarify-query="${e(opt.query)}" data-nlu-clarify-service="${e(opt.serviceId||'')}">${e(opt.label)}</button>`).join('');
+  parts.push(`<p class="nav-nlu-note">${e(nlu.clarification.question)}</p><div class="nav-nlu-chips">${chips}</div>`);
+ }
+ banner.classList.toggle('is-route',nlu.intent==='route');
+ banner.innerHTML=parts.join('');
+ banner.hidden=!parts.length;
+}
+
+function scheduleServerNlu(query){
+ clearTimeout(nluServerTimer);
+ if(mode==='contact'||query.length<3){lastServerQuery='';return;}
+ nluServerTimer=setTimeout(async()=>{
+  if($('nav-query').value.trim()!==query||query===lastServerQuery)return;
+  lastServerQuery=query;
+  try{
+   const response=await fetch('/api/v1/search/interpret',{
+    method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({query,originId:origin}),
+    signal:AbortSignal.timeout(2500),
+   });
+   if(!response.ok||!response.headers.get('content-type')?.includes('application/json'))return;
+   const serverNlu=await response.json();
+   if($('nav-query').value.trim()===query&&serverNlu?.intent==='route')renderNluBanner(serverNlu);
+  }catch{
+   // Static GitHub Pages mode runs cleanly with client-side NLU only.
+  }
+ },260);
 }
 
 function renderResults(){
- const filters=filter(),query=filters.query.trim();
- const missingEquipment=filters.equipment.some(item=>!pilotEquipment.includes(item));
- const pilotSet=new Set(filterPilotRooms({...filters,query:''}).map(room=>room.spaceId));
+ const filters=filter(),rawQuery=filters.query.trim();
  const entries=campus?[...campus.entries.values()].filter(s=>s.kind==='space'):pilotRooms.map(r=>({id:r.spaceId,label:r.number,floor:4,kind:'space'}));
+ const nlu=mode!=='contact'&&rawQuery.length>=2
+  ?interpretCampusQuery(rawQuery,{spaces:entries,services:services||[],directoryRooms:directory?.rooms||[],catalogRooms:[...catalogRooms.values()]})
+  :null;
+ renderNluBanner(nlu);
+ if(nlu)scheduleServerNlu(rawQuery);
+ const query=nlu?.correctedQuery||rawQuery;
+ const nluWork=nlu?.intent==='workspace'?nlu.workConstraints:null;
+ const activeWork=filters.work||Boolean(nluWork);
+ const effectiveMinSeats=Math.max(filters.minSeats,nluWork?.minSeats??1);
+ const effectiveCategory=filters.category!=='all'?filters.category:(nluWork?.category??'all');
+ const effectiveEquipment=[...new Set([...filters.equipment,...(nluWork?.equipment??[])])];
+ const missingEquipment=effectiveEquipment.some(item=>!pilotEquipment.includes(item));
+ const pilotSet=new Set(filterPilotRooms({query:'',category:effectiveCategory,minSeats:effectiveMinSeats,equipment:effectiveEquipment}).map(room=>room.spaceId));
+ const nluRoomRanks=new Map((nlu?.rooms||[]).filter(r=>r.kind==='space').map(r=>[r.id,r.rank]));
  const result=(mode==='services'?[]:entries).flatMap(space=>{
   const room=pilotRoomBySpace(space.id);
-  if(room ? !pilotSet.has(space.id) : mode!=='all'||filters.work||filters.category!=='all')return [];
-  const rank=searchRoom(filters.request?'':query,{
-   numbers:[space.label,space.modelIndex],
-   text:[space.displayName,room?.name,...(room?.equipment??[]),catalogTitle(catalogRoomForSpace(space.id)),room?null:`помещение ${space.floor} этаж`],
-  });
+  if(room ? !pilotSet.has(space.id) : mode!=='all'||activeWork||effectiveCategory!=='all')return [];
+  if(nluWork?.floor&&space.floor!==nluWork.floor)return [];
+  const rank=nluRoomRanks.has(space.id)
+   ?nluRoomRanks.get(space.id)
+   :searchRoom(filters.request||nluWork?'':query,{
+    numbers:[space.label,space.modelIndex],
+    text:[space.displayName,room?.name,...(room?.equipment??[]),catalogTitle(catalogRoomForSpace(space.id)),room?null:`помещение ${space.floor} этаж`],
+   });
   return Number.isFinite(rank)?[{space,rank}]:[];
  }).sort((a,b)=>a.rank-b.rank
   ||Number(Boolean(pilotRoomBySpace(b.space.id)))-Number(Boolean(pilotRoomBySpace(a.space.id)))
@@ -314,8 +367,9 @@ function renderResults(){
   ||a.space.floor-b.space.floor||a.space.label.localeCompare(b.space.label,'ru',{numeric:true})).map(({space})=>space);
  visible=new Set(result.map(s=>s.id));if(selected&&!visible.has(selected))clearSelection('Выбор снят: помещение скрыто фильтром.');
  scene?.setVisible(visible);
- const serviceCount=renderServices(query,filters);
- const searchCatalog=mode==='all'&&!filters.work&&filters.category==='all'&&query.length>1;
+ const serviceQuery=nlu?.services?.length&&mode!=='work'?nlu.services.map(s=>s.id):query;
+ const serviceCount=Array.isArray(serviceQuery)?renderMatchedServices(nlu.services.map(s=>s.service)):renderServices(query,filters);
+ const searchCatalog=mode==='all'&&!activeWork&&effectiveCategory==='all'&&query.length>1;
  const unplaced=searchCatalog?[...catalogRooms.values()].flatMap(room=>{
   if(room.spaceId&&campus?.entries.has(room.spaceId))return [];
   const alternate=room.number.replace(/^(\d{3})([А-Я])$/u,'$1-$2');
@@ -323,13 +377,16 @@ function renderResults(){
   return Number.isFinite(rank)?[{room,rank}]:[];
  }).sort((a,b)=>a.rank-b.rank).map(({room})=>room):[];
  if(catalogSelection&&!unplaced.some(room=>room.id===catalogSelection))clearSelection();
+ const whyBySpace=new Map((nlu?.workspaces||[]).map(w=>[w.room.spaceId,w.reasons]));
  $('nav-results').innerHTML=result.length?result.map(s=>{
   const r=pilotRoomBySpace(s.id),room=catalogRoomForSpace(s.id);
-  const name=room&&mode==='all'&&!filters.work?catalogTitle(room):s.displayName||r?.name||'Помещение модели';
-  return `<button type="button" class="nav-result" data-select="${e(s.id)}" aria-pressed="${s.id===selected}"><span class="nav-result-code">${e(s.label)}</span><span class="nav-result-main"><strong>${e(name)}</strong><small>${s.floor}-й этаж${s.directoryRoom&&!s.directoryRoom.documented_floor?' макета':''}${r&&!room?' · '+categoryName(r.category):''}</small>${r&&(!room||filters.work)?`<small>До ${r.seatCount} мест по модели</small>`:''}</span></button>`
+  const name=room&&mode==='all'&&!activeWork?catalogTitle(room):s.displayName||r?.name||'Помещение модели';
+  const why=whyBySpace.get(s.id);
+  const whyHtml=why?.length?`<div class="nav-why-tags">${why.map(tag=>`<span class="nav-why-tag">${e(tag)}</span>`).join('')}</div>`:'';
+  return `<button type="button" class="nav-result" data-select="${e(s.id)}" aria-pressed="${s.id===selected}"><span class="nav-result-code">${e(s.label)}</span><span class="nav-result-main"><strong>${e(name)}</strong><small>${s.floor}-й этаж${s.directoryRoom&&!s.directoryRoom.documented_floor?' макета':''}${r&&!room?' · '+categoryName(r.category):''}</small>${r&&(!room||activeWork)?`<small>До ${r.seatCount} мест по модели</small>`:''}${whyHtml}</span></button>`
  }).join(''):serviceCount||unplaced.length?'':`<p class="nav-empty">${mode==='work'?'Нет учебных мест, подходящих по этим условиям. Измените требования.':'Аудитории не найдены. Измените запрос или сбросьте фильтры.'}</p>`;
  const placedIds=new Set(campus?[...campus.entries.values()].map(space=>space.directoryRoom?.id):[]);
- const real=directory&&mode==='all'&&!filters.work&&filters.category==='all'&&query.length>1
+ const real=directory&&mode==='all'&&!activeWork&&effectiveCategory==='all'&&query.length>1
   ?directory.rooms.flatMap(room=>{
    if(placedIds.has(room.id)||unplaced.some(candidate=>candidate.number===room.number))return [];
    const rank=searchRoom(query,{numbers:[room.number],text:[room.label]});
@@ -351,14 +408,51 @@ function renderResults(){
  for(const key of ['all','work','services'])$('nav-mode-'+key).setAttribute('aria-pressed',String(mode===key));
  $('nav-sidebar-contact').hidden=!isContact;
  for(const id of ['nav-results','nav-directory-results'])$(id).hidden=isContact||serviceOnly;
- $('nav-filter-reset').hidden=!query&&filters.category==='all'&&filters.minSeats===1&&!filters.equipment.length;
+ $('nav-filter-reset').hidden=!rawQuery&&filters.category==='all'&&filters.minSeats===1&&!filters.equipment.length;
  const workOptions=$('nav-work-options');
- workOptions.hidden=isContact||!filters.work;
+ workOptions.hidden=isContact||!activeWork;
  workOptions.querySelector('summary').textContent=filters.category!=='all'||filters.minSeats>1||filters.equipment.length
   ?'Фильтры рабочих мест · применены':'Фильтры рабочих мест';
  $('nav-work-notice').hidden=!missingEquipment||isContact;
  $('nav-work-notice').textContent=missingEquipment?'В каталоге нет сведений об этом оснащении.':'';
  $('nav-results-head').hidden=isContact;
+}
+
+function renderMatchedServices(matches){
+ const section=$('nav-service-results'),catalogMode=mode==='services';
+ const shouldSearch=catalogMode||(mode==='all'&&filtersCategoryAll());
+ if(!shouldSearch||!services){section.hidden=true;section.replaceChildren();return 0;}
+ return renderServiceList(section,matches,catalogMode);
+}
+
+function filtersCategoryAll(){
+ return $('nav-category').value==='all';
+}
+
+function renderServiceList(section,matches,catalogMode){
+ section.hidden=!catalogMode&&!matches.length;
+ if(section.hidden){section.replaceChildren();return 0;}
+ section.innerHTML=matches.length?matches.map(service=>{
+  const placement=roomPlacements.find(room=>room.number===service.roomNumber&&room.confidence==='exact');
+  const space=campus?.entries.get(placement?.spaceId);
+  const destination=space?.point&&space.directoryRoom?.number===service.roomNumber?space:null;
+  const sourceLink=`<a href="${e(service.sourceUrl)}" target="_blank" rel="noopener">Источник СПбГУПТД ↗</a>`;
+  const actionLink=service.actionUrl&&service.actionLabel?`<a class="button nav-control" href="${e(service.actionUrl)}" target="_blank" rel="noopener">${e(service.actionLabel)} ↗</a>`:'';
+  const routeButton=destination?`<button type="button" class="button button-primary nav-control" data-service-destination="${e(destination.id)}">Учебный маршрут</button>`:'';
+  return `<article class="nav-service" data-service-id="${e(service.id)}">
+   <h3>${e(service.title)}</h3>
+   <p>${e(service.description)}</p>
+   ${service.address?`<p>${e(service.address)}${service.roomNumber?' · каб. '+e(service.roomNumber):''}</p>`:''}
+   ${service.hours?`<p>${e(service.hours)}</p>`:''}
+   ${service.note?`<p>${e(service.note)}</p>`:''}
+   ${service.accessNote?`<p>${e(service.accessNote)} <a href="${accessSources.university}" target="_blank" rel="noopener">Доступная среда СПбГУПТД ↗</a></p>`:''}
+   <div class="nav-service-actions">
+    ${routeButton}${actionLink}${sourceLink}
+    <button type="button" class="nav-text-btn" data-service-share aria-label="Скопировать ссылку на услугу: ${e(service.title)}">Скопировать ссылку</button>
+   </div>
+  </article>`;
+ }).join(''):'<p class="nav-empty">По этому запросу услуг не найдено.</p>';
+ return matches.length;
 }
 function renderDetail(){
  const panel=$('nav-detail');
@@ -407,10 +501,16 @@ function renderDetail(){
  ${room||r?interiorButton():''}
  ${room?roomEditButton:''}
  </div>
+ <div class="nav-room-quick-links">
+  ${entry?.point?'<button type="button" class="nav-text-btn" data-start>Начать отсюда</button>':''}
+  ${entry?'<button type="button" class="nav-text-btn" data-share-room>Скопировать ссылку</button>':''}
+  ${entry?.point?'<button type="button" class="nav-text-btn" data-route-settings>Настройки маршрута</button>':''}
+  <button type="button" class="nav-text-btn" data-contact-room="${e(number)}">Сообщить об ошибке</button>
+ </div>
  ${room?catalogInteriorEvidence(room):interiorOpen?'<p class="nav-room-model-note">Учебная модель интерьера</p>':''}
  ${routeFeedback?`<p id="nav-route-feedback" class="nav-field-error" role="status" tabindex="-1">${e(routeFeedback)}</p>${routePreferences().stepFree&&!mapRouting?.error?'<a class="nav-text-btn" href="./orientation.html#access">Доступность и контакты университета →</a>':''}`:''}
  <details class="nav-disclosure-group nav-room-options"${extrasOpen?' open':''}>
-  <summary>Об аудитории и действия</summary>
+  <summary>Об аудитории и источниках</summary>
   ${r?`<p class="nav-note">До ${r.seatCount} мест по учебной модели. Возможность работы здесь уточняйте в университете.</p>
   <ul class="nav-equipment-list" aria-label="Оснащение по учебной модели">${r.equipment.map(item=>`<li>${e(item)}</li>`).join('')}</ul>`:''}
   ${entry?.directoryRoom?`<details class="nav-evidence"${evidenceOpen?' open':''}><summary>${entry.directoryRoom.evidence_status==='conflicting'?'Источники расходятся':entry.directoryRoom.evidence_status==='historical'?'Сведения из архива':'Сведения и источник'}</summary>
@@ -419,12 +519,6 @@ function renderDetail(){
    <a href="${e(directory.sources[entry.directoryRoom.source_ids[0]].url)}" target="_blank" rel="noopener">Источник о кабинете</a>
   </details>`:''}
   <p class="nav-note">${room?'Номер помещения совпал с навигационной панелью этажа.':entry?.placement?'Расположение взято с панели этажа, назначение указано в справочнике.':r?'Оснащение показано для примера.':'Схема по источнику этажа. Современное назначение не установлено.'}</p>
-  <div class="nav-secondary-actions">
-   ${entry?.point?'<button type="button" class="nav-text-btn" data-route-settings>Настройки маршрута</button>':''}
-   ${entry?.point?'<button type="button" class="nav-text-btn" data-start>Начать отсюда</button>':''}
-   ${entry?'<button type="button" class="nav-text-btn" data-share-room>Скопировать ссылку</button>':''}
-   <button type="button" class="nav-text-btn" data-contact-room="${e(number)}">Сообщить об аудитории</button>
-  </div>
  </details>`;
 }
 
@@ -587,10 +681,26 @@ function renderRoute(){
   <input id="nav-route-progress" type="range" min="0" max="1000" step="1" value="0" aria-label="Положение на учебном маршруте">
   <p>Демонстрация движения по схеме</p>
  </div>`:'';
+ const metrics=routeMetrics(route);
+ const canSwap=route.from.id!==route.to.id&&route.from.kind==='space';
+ const transitionLabel=metrics.floorChanges===0?'1 этаж':metrics.liftCount?`${metrics.liftCount} лифт`:`${metrics.stairCount} ${metrics.stairCount===1?'лестница':'перехода'}`;
+ const routeHref=createRouteLink(location.href,route.from.id,route.to.id,routePreferences()).href;
+ const kioskQr=kioskMode?`<div class="nav-kiosk-qr-inline">${renderQrSvg(routeHref,{size:156,label:'QR-код маршрута для телефона'})}<span>Отсканируйте, чтобы забрать маршрут на телефон</span></div>`:'';
  panel.innerHTML=`<div id="nav-route-overview">
   <button type="button" class="nav-close" data-route-close aria-label="Закрыть маршрут">${icon('close')}</button>
   <h2 id="nav-route-title" tabindex="-1">Маршрут до ${e(route.to.label)}</h2>
-  <p class="nav-route-origin-label">Откуда: ${e(route.from.label)}</p>
+  <div class="nav-route-metrics" aria-label="Параметры маршрута">
+   <span class="nav-metric-pill">${e(metrics.distLabel)}</span>
+   <span class="nav-metric-pill">${e(metrics.timeLabel)}</span>
+   <span class="nav-metric-pill">${e(transitionLabel)}</span>
+  </div>
+  <div class="nav-route-endpoints-bar">
+   <div class="nav-route-endpoints-copy">
+    <span><b>Откуда</b>${e(route.from.label)}</span>
+    <span><b>Куда</b>${e(route.to.label)}</span>
+   </div>
+   ${canSwap?'<button type="button" class="nav-swap-btn" data-route-swap title="Поменять местами старт и цель" aria-label="Поменять местами начало и цель">⇄</button>':''}
+  </div>
   ${previewRequested||stepFree?'<p class="nav-kind">'+(previewRequested?'Локальный предпросмотр карты':'Без лестниц')+'</p>':''}
   <section class="nav-route-guide" aria-label="Шаги маршрута">
    <div class="nav-guide-track" aria-hidden="true">${route.floors.map(()=>'<span></span>').join('')}</div>
@@ -602,14 +712,18 @@ function renderRoute(){
    <button type="button" class="nav-text-btn nav-guide-stair" data-guide-stair hidden></button>
   </section>
   ${graphicsAvailable?'':scene?'<p>Выберите этаж, чтобы увидеть его участок пути. Точка А обозначает начало, точка Б обозначает цель. Цифры показывают номера лестниц.</p>':'<p>Карта недоступна. Следуйте текстовым шагам маршрута.</p>'}
+  <div class="nav-route-quick-actions">
+   <button type="button" class="button nav-control" data-route-qr>QR на телефон</button>
+   <button type="button" class="button nav-control" data-route-share>Скопировать ссылку</button>
+  </div>
+  ${kioskQr}
   <details class="nav-disclosure-group nav-route-all-steps"><summary>Все шаги · ${route.floors.length}</summary><ol>${steps}</ol></details>
   ${journey?`<details class="nav-disclosure-group"><summary>Движение по маршруту</summary>${journey}</details>`:''}
   <details class="nav-disclosure-group">
-   <summary>Настройки и ссылка</summary>
+   <summary>Настройки и обзор</summary>
    <div class="nav-actions nav-route-extra">
     <button type="button" class="button nav-control" data-route-origin>Настройки маршрута</button>
     ${scene?`<button type="button" class="button nav-control" data-route-all>${graphicsAvailable?'Весь маршрут':'Этаж отправления'}</button>`:''}
-    <button type="button" class="button nav-control" data-route-share>Скопировать ссылку</button>
    </div>
   </details>
   <details class="nav-route-sources">
@@ -759,6 +873,44 @@ $('nav-route').addEventListener('click',event=>{
  if(button.hasAttribute('data-route-prev'))showRouteStep(routeStep-1);
  if(button.dataset.routeFloor)showRouteStep(Number(button.dataset.routeStep));
  if(button.hasAttribute('data-route-share'))copyRoute();
+ if(button.hasAttribute('data-route-swap')&&route&&route.from.kind==='space'){
+  const prevOrigin=route.from.id,prevDest=route.to.id;
+  if(setOrigin(prevDest)){
+   select(prevOrigin,{keepUrl:true});
+   displayRoute();
+  }
+ }
+ if(button.hasAttribute('data-route-qr')&&route){
+  openQrModal(createRouteLink(location.href,route.from.id,route.to.id,routePreferences()),`Маршрут: ${route.from.label} → ${route.to.label}`);
+ }
+});
+$('nav-nlu-banner')?.addEventListener('click',event=>{
+ const routeBtn=event.target.closest('[data-nlu-route]');
+ if(routeBtn){
+  const destId=routeBtn.dataset.nluRoute;
+  const origId=routeBtn.dataset.nluOrigin;
+  if(routeBtn.dataset.nluStepfree==='1')stepFree=true;
+  if(origId&&campus?.entries.get(origId)?.point)setOrigin(origId);
+  resetFilters();
+  select(destId);
+  displayRoute();
+  return;
+ }
+ const clarifyBtn=event.target.closest('[data-nlu-clarify-query]');
+ if(clarifyBtn){
+  const serviceId=clarifyBtn.dataset.nluClarifyService;
+  if(serviceId&&services){
+   const matched=services.find(s=>s.id===serviceId);
+   if(matched){
+    mode='services';
+    $('nav-query').value=matched.title;
+    updateAll();
+    return;
+   }
+  }
+  $('nav-query').value=clarifyBtn.dataset.nluClarifyQuery;
+  updateAll();
+ }
 });
 $('nav-route').addEventListener('input',event=>{
  if(event.target.id!=='nav-route-progress')return;
@@ -826,11 +978,51 @@ $('nav-filter-reset').addEventListener('click',()=>{
  $('nav-query').value='';
  updateAll();
 });
+function downloadQrSvg(svgMarkup,filename){
+ const blob=new Blob([svgMarkup],{type:'image/svg+xml;charset=utf-8'});
+ const url=URL.createObjectURL(blob);
+ const a=document.createElement('a');
+ a.href=url;
+ a.download=filename;
+ a.click();
+ setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
+let currentQrUrl=null,currentQrSvg='';
+function openQrModal(url,caption){
+ currentQrUrl=url;
+ currentQrSvg=renderQrSvg(url.href,{size:200,margin:2,label:caption});
+ $('nav-qr-preview').innerHTML=currentQrSvg;
+ $('nav-qr-caption').textContent=caption;
+ $('nav-qr-modal').showModal();
+}
+function updateStartQrPreview(){
+ const box=$('nav-start-qr-box');
+ const id=$('nav-origin').value;
+ if(!box||!campus?.entries.get(id)?.point){if(box)box.hidden=true;return;}
+ const startUrl=createStartLink(location.href,id).href;
+ $('nav-start-qr').innerHTML=renderQrSvg(startUrl,{size:92,margin:2,label:`QR точки старта ${id}`});
+ box.hidden=false;
+}
+$('nav-qr-close')?.addEventListener('click',()=>$('nav-qr-modal').close());
+$('nav-qr-download')?.addEventListener('click',()=>{
+ if(currentQrSvg)downloadQrSvg(currentQrSvg,'vnutri-route-qr.svg');
+});
+$('nav-qr-copy')?.addEventListener('click',()=>{
+ if(currentQrUrl)copyLink(currentQrUrl,$('nav-qr-modal'),'Ссылка на маршрут');
+});
+$('nav-origin').addEventListener('change',updateStartQrPreview);
+$('nav-start-qr-download')?.addEventListener('click',()=>{
+ const id=$('nav-origin').value;
+ if(!campus?.entries.get(id)?.point)return;
+ const startUrl=createStartLink(location.href,id).href;
+ downloadQrSvg(renderQrSvg(startUrl,{size:240,margin:3,label:`QR старта ${id}`}),`vnutri-start-${id}.svg`);
+});
 function openRouteSettings(){
  if(!campus){toast('Дождитесь загрузки карты.');return;}
  $('nav-origin').value=origin;
  $('nav-route-mode').value=stepFree?'step-free':'standard';
  $('nav-settings-submit').textContent=current()?.point?'Построить маршрут':'Сохранить';
+ updateStartQrPreview();
  $('nav-route-settings').showModal();
 }
 const projectMenu=$('nav-project-menu');
@@ -979,7 +1171,44 @@ try{const load=async path=>{const r=await fetch(path);if(!r.ok)throw Error(path)
   if(!current()?.point)toast('Помещение по ссылке недоступно для маршрута.');
   else if(hasOrigin)displayRoute();
  }
+ if(kioskMode){
+  const bar=$('nav-kiosk-bar');
+  const chips=[
+   {label:'415 · РИНПО',spaceId:'f4-s2'},
+   {label:'452 · Лекционная',spaceId:'f4-s27'},
+   {label:'462 · Графика',spaceId:'f4-s8'},
+   {label:'484 · Веб и дизайн',spaceId:'f4-s20'},
+   {label:'Библиотека',serviceQuery:'библиотека'},
+   {label:'Сбросить',reset:true},
+  ];
+  bar.innerHTML=`<span>Быстрый маршрут:</span>`+chips.map((c,i)=>`<button type="button" class="nav-kiosk-chip" data-kiosk-chip="${i}">${e(c.label)}</button>`).join('');
+  bar.hidden=false;
+  bar.addEventListener('click',event=>{
+   const idx=event.target.closest('[data-kiosk-chip]')?.dataset.kioskChip;
+   if(idx===undefined)return;
+   const item=chips[Number(idx)];
+   if(item.reset){resetFilters();clearSelection();setLevel(0);return;}
+   if(item.serviceQuery){mode='services';$('nav-query').value=item.serviceQuery;openList();updateAll();return;}
+   if(item.spaceId&&campus.entries.has(item.spaceId)){resetFilters();select(item.spaceId);displayRoute();}
+  });
+  let idleTimer=null;
+  const resetIdle=()=>{
+   clearTimeout(idleTimer);
+   idleTimer=setTimeout(()=>{
+    if(document.querySelector('dialog[open]'))return;
+    resetFilters();
+    clearSelection();
+    setOrigin(link.origin);
+    setLevel(0);
+   },90000);
+  };
+  ['pointerdown','keydown','input'].forEach(ev=>window.addEventListener(ev,resetIdle,{passive:true}));
+  resetIdle();
+ }
 }catch{openList();$('nav-loading').textContent='Не удалось загрузить карту.';const loading=$('nav-loading');loading.classList.add('is-error');loading.insertAdjacentHTML('beforeend','<a class="button button-primary" href="./orientation.html">Открыть планы этажей</a><button class="button" type="button">Повторить загрузку</button>');loading.querySelector('button').addEventListener('click',()=>location.reload());updateAll();}
+if('serviceWorker' in navigator&&(location.protocol==='https:'||location.hostname==='127.0.0.1'||location.hostname==='localhost')){
+ navigator.serviceWorker.register('./sw.js').catch(()=>{});
+}
 void fetchRoomCatalog().then(rooms=>{
  if(!Array.isArray(rooms))return;
  for(const room of rooms)storeCatalogRoom(room);

@@ -10,7 +10,7 @@ import {floorDisplay,roomBounds,stairDisplay} from './maquette-layout.js?v=20261
 import {pilotRoomBySpace} from './pilot-spaces.js?v=20261113-navigation';
 import {createRoutePreview,sampleRoutePreview} from './route-preview.js?v=20261112-visit';
 import {buildPlannedStair,buildRouteStair} from './route-stair.js?v=20261112-floor-fit';
-import {createCatalogModel,roomFloorColor} from './room-catalog-model.js?v=20261124-atlas-polish';
+import {createCatalogModel} from './room-catalog-model.js?v=20261124-atlas-polish';
 
 export function createNavigatorScene({container,campus,onSelect,onFloor,onFailure,onPreview=()=>{}}){
  const renderer=new THREE.WebGLRenderer({antialias:true,alpha:true,powerPreference:'high-performance'});
@@ -21,8 +21,10 @@ export function createNavigatorScene({container,campus,onSelect,onFloor,onFailur
  container.prepend(renderer.domElement);renderer.domElement.setAttribute('aria-hidden','true');
  const scene=new THREE.Scene(),camera=new THREE.OrthographicCamera(-50,50,35,-35,.1,400);
  const controls=new OrbitControls(camera,renderer.domElement),motion=createMotion(),turnMotion=createMotion();
- controls.enableDamping=false;controls.minZoom=.5;controls.maxZoom=16;controls.maxPolarAngle=1.35;controls.minPolarAngle=.015;
+ const reducedMotionQuery=matchMedia('(prefers-reduced-motion: reduce)');
+ controls.enableDamping=!reducedMotionQuery.matches;controls.dampingFactor=.085;controls.minZoom=.5;controls.maxZoom=16;controls.maxPolarAngle=1.35;controls.minPolarAngle=.015;
  controls.target.set(0,20,0);camera.position.set(43,78,70);
+ const lastDampPos=new THREE.Vector3(),lastDampTarget=new THREE.Vector3();
  scene.add(new THREE.HemisphereLight(0xfffcf2,0xa0a89f,1.48));
  const sun=new THREE.DirectionalLight(0xfff0dc,3.15);
  sun.position.set(-35,65,-46);
@@ -89,8 +91,10 @@ export function createNavigatorScene({container,campus,onSelect,onFloor,onFailur
    trim:material({color:0xe8deca,roughness:.86}),
    frame:material({color:0x65746c,roughness:.72,metalness:.08}),
    glass:material({color:0xa0beb9,roughness:.42,metalness:.09}),
-   room:material({color:roomFloorColor,roughness:.86}),
-   selected:material({color:0xeeb76b,roughness:.65,emissive:0xb97829,emissiveIntensity:.19}),
+   room:material({color:0xc7c5bc,roughness:.86}),
+   pilot:material({color:0xb5c9be,roughness:.82}),
+   directory:material({color:0xc8c4b4,roughness:.85}),
+   selected:material({color:0xe7b46a,roughness:.65,emissive:0xb97829,emissiveIntensity:.19}),
    hover:material({color:0xb9c9ad,roughness:.72}),
    stair:material({color:0x818f83,roughness:.8})
   };
@@ -278,6 +282,13 @@ export function createNavigatorScene({container,campus,onSelect,onFloor,onFailur
  function draw(){
   renderFrame=null;
   if(disposed||failed||document.hidden)return;
+  let dampingActive=false;
+  if(controls.enabled&&!transitioning&&controls.enableDamping&&!reducedMotionQuery.matches){
+   lastDampPos.copy(camera.position);
+   lastDampTarget.copy(controls.target);
+   controls.update();
+   dampingActive=lastDampPos.distanceToSquared(camera.position)>1e-8||lastDampTarget.distanceToSquared(controls.target)>1e-8;
+  }
   if(hoverPointer){
    const point=hoverPointer;
    hoverPointer=null;
@@ -357,8 +368,9 @@ export function createNavigatorScene({container,campus,onSelect,onFloor,onFailur
   for(const item of stairLabels){const p=project(item.position),show=!routeGroup&&!focusedRoom&&!(transitioning&&assembled.visible)&&view===item.number&&p.z>-1&&p.z<1&&p.x>28&&p.x<width-45&&p.y>26&&p.y<height-32&&(item.main||!occupied.some(q=>Math.abs(q.x-p.x)<78&&Math.abs(q.y-p.y)<28));item.button.hidden=!show;if(show){item.button.style.left=p.x+'px';item.button.style.top=p.y+'px';occupied.push(p);}}
   if(hoveredFloor&&isBuilding()){const p=project(new THREE.Vector3(exterior.front.x,exterior.levelBases[hoveredFloor-1]+1,exterior.front.z));preview.hidden=false;preview.style.left=Math.max(105,Math.min(width-105,p.x))+'px';preview.style.top=Math.max(100,Math.min(height-75,p.y-38))+'px';}
   if(hovered){const item=labels.get(hovered),p=project(item.position,(item.space.floor-1)*floorGap);preview.hidden=p.z< -1||p.z>1;preview.style.left=Math.max(110,Math.min(width-110,p.x))+'px';preview.style.top=Math.max(125,Math.min(height-90,p.y-45))+'px';}
+  if(dampingActive)render();
  }
- function applyMaterial(id){const mesh=roomMeshes.get(id),f=floorGroups.get(labels.get(id).space.floor);mesh.material=id===selected&&!focusedRoom?f.palette.selected:id===hovered?f.palette.hover:f.palette.room;labels.get(id).outline.visible=id===selected||id===hovered;}
+ function applyMaterial(id){const mesh=roomMeshes.get(id),item=labels.get(id),f=floorGroups.get(item.space.floor);const base=item.priority===2?f.palette.pilot:item.priority===1?f.palette.directory:f.palette.room;mesh.material=id===selected&&!focusedRoom?f.palette.selected:id===hovered?f.palette.hover:base;item.outline.visible=id===selected||id===hovered;}
  function hover(id){
   if(id===hovered||(id&&(down||transitioning)))return;
   const old=hovered;
@@ -668,7 +680,7 @@ export function createNavigatorScene({container,campus,onSelect,onFloor,onFailur
   if(!spans.length)return;
   const transform=new THREE.Object3D(),up=new THREE.Vector3(0,1,0);
   // The pale casing separates the route from the busy model without hiding its shape.
-  for(const [radius,color,order] of [[.23,0xffffff,9],[.13,0x0064cf,10]]){
+  for(const [radius,color,order] of [[.23,0xffffff,9],[.13,0x0c5cc4,10]]){
    const mesh=new THREE.InstancedMesh(new THREE.CylinderGeometry(radius,radius,1,8),routeMaterial(color),spans.length);
    for(const [index,{a,b,length}] of spans.entries()){transform.position.copy(a).add(b).multiplyScalar(.5);transform.scale.set(1,length,1);transform.quaternion.setFromUnitVectors(up,b.clone().sub(a).normalize());transform.updateMatrix();mesh.setMatrixAt(index,transform.matrix);}
    mesh.instanceMatrix.needsUpdate=true;mesh.renderOrder=order;group.add(mesh);
@@ -677,6 +689,28 @@ export function createNavigatorScene({container,campus,onSelect,onFloor,onFailur
    transform.quaternion.identity();transform.scale.setScalar(1);
    [spans[0].a,...spans.map(span=>span.b)].forEach((point,index)=>{transform.position.copy(point);transform.updateMatrix();joins.setMatrixAt(index,transform.matrix);});
    joins.instanceMatrix.needsUpdate=true;joins.renderOrder=order;group.add(joins);
+  }
+  const chevrons=[];
+  for(const {a,b,length} of spans){
+   if(length<2.2)continue;
+   const count=Math.max(1,Math.floor(length/5));
+   const dir=b.clone().sub(a).normalize();
+   for(let i=1;i<=count;i++){
+    const pos=a.clone().lerp(b,i/(count+1));
+    pos.y+=.08;
+    chevrons.push({pos,dir});
+   }
+  }
+  if(chevrons.length){
+   const cones=new THREE.InstancedMesh(new THREE.ConeGeometry(.22,.46,8),routeMaterial(0xffffff),chevrons.length);
+   transform.scale.setScalar(1);
+   for(const [index,{pos,dir}] of chevrons.entries()){
+    transform.position.copy(pos);
+    transform.quaternion.setFromUnitVectors(up,dir);
+    transform.updateMatrix();
+    cones.setMatrixAt(index,transform.matrix);
+   }
+   cones.instanceMatrix.needsUpdate=true;cones.renderOrder=11;group.add(cones);
   }
  }
  function addRouteStair(index,connection,stair,stepMaterial,landingMaterial){
@@ -727,7 +761,7 @@ export function createNavigatorScene({container,campus,onSelect,onFloor,onFailur
   if(spans.length){
    const up=new THREE.Vector3(0,1,0),direction=new THREE.Vector3();
    const radius=Math.min(.09,(stair.treads[0]?.size[0]??1)*.12);
-   const mesh=new THREE.InstancedMesh(new THREE.CylinderGeometry(radius,radius,1,8),routeMaterial(0x0064cf),spans.length);
+   const mesh=new THREE.InstancedMesh(new THREE.CylinderGeometry(radius,radius,1,8),routeMaterial(0x0c5cc4),spans.length);
    for(const [index,[from,to]] of spans.entries()){
     direction.subVectors(to,from);
     transform.position.copy(from).add(to).multiplyScalar(.5);
@@ -775,8 +809,8 @@ export function createNavigatorScene({container,campus,onSelect,onFloor,onFailur
    addRoutePath(segment.points.map(point=>new THREE.Vector3(...sceneWorld(segment.floor,point,.18))),group);
   }
   const sameEndpoint=route.from.floor===route.to.floor&&route.from.point.every((value,index)=>Math.abs(value-route.to.point[index])<1e-6);
-  addRouteEndpoint(route.from.floor,route.from.point,sameEndpoint?'Начало / цель':'Начало',0x3c514a);
-  if(!sameEndpoint)addRouteEndpoint(route.to.floor,route.to.point,'Цель',0x0064cf);
+  addRouteEndpoint(route.from.floor,route.from.point,sameEndpoint?'Начало / цель':'Начало',0x1d4d3b);
+  if(!sameEndpoint)addRouteEndpoint(route.to.floor,route.to.point,'Цель',0x0c5cc4);
   const stairs=new Map();
   if(route.connections.length){
    let stepMaterial,landingMaterial;

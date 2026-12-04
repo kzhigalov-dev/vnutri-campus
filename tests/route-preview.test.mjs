@@ -75,3 +75,22 @@ test('instructions omit uncertain bends and do not attribute repeated floors to 
  const mixed={from:{},floors:[1],segments:[{floor:1,points:[[0,0],[2,0],[2,2],[4,2],[4,2.2],[6,2.2]]}],connections:[]};
  assert.equal(routeFloorInstruction(mixed,0),'По проходам к выбранному помещению');
 });
+
+
+test('routeMetrics computes approximate distance, duration, and vertical transitions',async()=>{
+ const {routeMetrics}=await import('../public/js/route-preview.js');
+ const empty=routeMetrics(null);
+ assert.equal(empty.distanceMeters,0);
+ assert.equal(empty.floorChanges,0);
+ const multi=routeMetrics({
+  segments:[{floor:1,points:[[0,0],[20,0]]},{floor:2,points:[[0,0],[20,0]]}],
+  connections:[{fromFloor:1,toFloor:2}],
+ });
+ assert.equal(multi.stairCount,1);
+ assert.equal(multi.liftCount,0);
+ assert.equal(multi.floorChanges,1);
+ assert.equal(multi.distanceMeters,62);
+ assert.equal(multi.walkMinutes,1);
+ assert.equal(multi.distLabel,'~60 м');
+ assert.equal(multi.timeLabel,'~1 мин');
+});
